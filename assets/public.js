@@ -32,6 +32,9 @@ async function loadData(){
   vehicles = v || [];
   brands = b || [];
   settings = s || {};
+  restoreRoute(history.state);
+  history.replaceState({catalogView:state.view, category:state.category}, '', location.href);
+  window.addEventListener('popstate', e=>{ closeLightbox(); restoreRoute(e.state); window.scrollTo({top:0,behavior:'instant'}); render(); });
   render();
 }
 
@@ -64,7 +67,7 @@ function specItem(icon, lbl, val, always){
 function waLink(v){
   if(!settings.whatsapp) return null;
   const num = settings.whatsapp.replace(/[^0-9]/g,'');
-  const txt = v ? `Hola, quería consultar por el precio y la financiación del ${v.marca} ${v.modelo} modelo ${v.anio||'s/d'}.` : 'Hola! Quería consultar por los camiones publicados.';
+  const txt = v && v.estado==='vendido' ? `Hola, vi el ${v.marca} ${v.modelo}${v.anio?` modelo ${v.anio}`:''} que figura vendido. ¿Tenés alguna unidad similar disponible?` : v ? `Hola, quería consultar por el precio y la financiación del ${v.marca} ${v.modelo} modelo ${v.anio||'s/d'}.` : 'Hola! Quería consultar por los camiones publicados.';
   return `https://wa.me/${num}?text=${encodeURIComponent(txt)}`;
 }
 function waFinanceLink(v){
@@ -73,7 +76,32 @@ function waFinanceLink(v){
   const txt = `Hola, vi publicado el ${v.marca} ${v.modelo} en ${BRAND_NAME} y quisiera recibir información sobre las opciones de financiación.`;
   return `https://wa.me/${num}?text=${encodeURIComponent(txt)}`;
 }
-function go(view, extra){ state = {...state, view, searchQuery:'', filterPrice:'', filterYear:'', ...extra}; window.scrollTo({top:0,behavior:'instant'}); render(); }
+function vehicleUrl(id){
+  const url = new URL(location.href);
+  url.searchParams.delete('vehiculo');
+  if(id!=null) url.searchParams.set('vehiculo',String(id));
+  return url;
+}
+function findVehicle(id){ return vehicles.find(v=>String(v.id)===String(id)); }
+function restoreRoute(saved){
+  const id = new URL(location.href).searchParams.get('vehiculo');
+  const v = id!==null ? findVehicle(id) : null;
+  state = {...state, view:id!==null?'detail':saved?.catalogView==='category' && brands.some(b=>b.nombre===saved.category)?'category':saved?.catalogView==='available'?'available':'home',
+    category:v?v.marca:(saved?.category||null), vehicleId:v?v.id:null, galleryIndex:0, searchQuery:'', filterPrice:'', filterYear:''};
+}
+function go(view, extra={}){
+  closeLightbox();
+  const v = view==='detail' ? findVehicle(extra.vehicleId) : null;
+  if(view==='detail' && !v) return;
+  const previous = {catalogView:state.view,category:state.category};
+  state = {...state, view, searchQuery:'', filterPrice:'', filterYear:'', vehicleId:null, galleryIndex:0, ...extra,
+    ...(v?{vehicleId:v.id,category:v.marca}:{vehicleId:null,category:view==='category'?extra.category:null})};
+  const url = vehicleUrl(v?v.id:null);
+  const route = {catalogView:state.view,category:state.category};
+  if(url.href!==location.href || previous.catalogView!==route.catalogView || previous.category!==route.category) history.pushState(route,'',url.href);
+  window.scrollTo({top:0,behavior:'instant'});
+  render();
+}
 function render(){
   if(featuredCarouselTimer){ clearInterval(featuredCarouselTimer); featuredCarouselTimer = null; }
   const app = document.getElementById('app');
@@ -97,7 +125,7 @@ function updateSeo(){
     description = `Camiones ${state.category} usados disponibles en El Galpón. Consultá modelos, años, fotos y financiación propia por WhatsApp.`;
   } else if(state.view==='detail' && current){
     title = `${current.marca} ${current.modelo} usado — El Galpón`;
-    description = `Mirá las fotos y características del ${current.marca} ${current.modelo}${current.anio?` modelo ${current.anio}`:''}. Consultá precio y financiación en El Galpón.`;
+    description = `Mirá las fotos y características del ${current.marca} ${current.modelo}${current.anio?` modelo ${current.anio}`:''}. ${current.estado==='vendido'?'Unidad vendida. Consultá por otras unidades.':'Consultá precio y financiación en El Galpón.'}`;
   }
   document.title = title;
   upsertMeta('name','description',description);
@@ -115,8 +143,8 @@ function updateSeo(){
       brand:{'@type':'Brand',name:current.marca},
       image:Array.isArray(current.fotos) ? current.fotos.filter(Boolean) : []
     };
-    if(current.precio!=='' && current.precio!=null && !isNaN(Number(current.precio))) schema.offers={
-      '@type':'Offer', price:Number(current.precio), priceCurrency:'USD', availability:current.estado==='vendido'?'https://schema.org/SoldOut':'https://schema.org/InStock', url:'https://www.elgalponcamiones.com/'
+    if(current.estado!=='vendido' && current.precio!=='' && current.precio!=null && !isNaN(Number(current.precio))) schema.offers={
+      '@type':'Offer', price:Number(current.precio), priceCurrency:'USD', availability:current.estado==='vendido'?'https://schema.org/SoldOut':'https://schema.org/InStock', url:vehicleUrl(current.id).href
     };
     const script = document.createElement('script');
     script.id = 'dynamicProductSchema'; script.type='application/ld+json';
@@ -180,6 +208,7 @@ function renderFloatingWA(){
 function renderBody(){
   if(state.view==='category') return renderCategoryHero() + `<section class="catalog-shell"><div class="wrap section" id="catalogo">${renderCategoryList()}</div></section>`;
   if(state.view==='detail') return `<div class="wrap section">${renderDetail()}</div>`;
+  if(state.view==='available') return `<section class="catalog-shell"><div class="wrap section" id="catalogo">${renderAvailable()}</div></section>`;
   const hasFilters = !!(state.searchQuery || state.filterPrice || state.filterYear);
   if(hasFilters){
     return renderHero() + `<section class="catalog-shell"><div class="wrap section" id="catalogo">${renderSearchBar()}${renderSearchResults()}</div></section>`;
@@ -496,8 +525,7 @@ function renderVehCard(v){
       <div class="veh-marca">${esc(v.marca)}</div>
       <div class="veh-modelo">${esc(v.modelo)}</div>
       <div class="veh-specs"><span>${esc(v.anio)||'—'}</span><span>${fmtKm(v.km)}</span>${v.configuracion?`<span>${esc(v.configuracion)}</span>`:''}</div>
-      <div class="veh-price">${fmtMoney(v.precio)}</div>
-      <div class="veh-finance">✔ Financiación disponible<br>✔ Recibimos usados en parte de pago</div>
+      ${sold?`<div class="veh-price">Vendido</div>`:`<div class="veh-price">${fmtMoney(v.precio)}</div><div class="veh-finance">✔ Financiación disponible<br>✔ Recibimos usados en parte de pago</div>`}
     </div>
   </div>`;
 }
@@ -583,9 +611,13 @@ function renderCategoryList(){
   html += `<div class="veh-grid">${list.map(renderVehCard).join('')}</div>`;
   return html;
 }
+function renderAvailable(){
+  const list = vehicles.filter(v=>v.estado==='disponible');
+  return `<button class="backlink" id="backHome">← Todas las marcas</button><div class="catalog-intro"><span>Unidades disponibles</span><h2>Encontrá otra unidad</h2></div>${list.length?`<div class="veh-grid">${list.map(renderVehCard).join('')}</div>`:`<div class="empty"><h2>No hay unidades disponibles en este momento</h2></div>`}`;
+}
 function renderDetail(){
   const v = vehicles.find(t=>t.id===state.vehicleId);
-  if(!v) return `<div class="empty"><h2>No se encontró el vehículo</h2></div>`;
+  if(!v) return `<div class="empty"><h2>No se encontró el vehículo</h2><button class="backlink" id="availableUnits">Ver unidades disponibles</button></div>`;
   const fotos = v.fotos || [];
   const idx = state.galleryIndex || 0;
   const sold = v.estado==='vendido';
@@ -598,7 +630,7 @@ function renderDetail(){
   </div>${fotos.length>1?`<div class="thumbs">${fotos.map((f,i)=>`<div class="thumb ${i===idx?'active':''}" data-i="${i}"><div class="photo-bg" style="background-image:url('${esc(f)}')"></div></div>`).join('')}</div>`:''}</div>`;
   html += `<div class="detail-info fade-in">
     <div class="detail-marca">${esc(v.marca)}</div><h1>${esc(v.modelo)}</h1>
-    <div class="detail-price">${fmtMoney(v.precio)}</div>
+    <div class="detail-price">${sold?'Vendido':fmtMoney(v.precio)}</div>
     <div class="spec-grid">
       ${specItem('marca','Marca',v.marca,true)}${specItem('modelo','Modelo',v.modelo,true)}
       ${specItem('anio','Año',v.anio,true)}${specItem('km','Kilometraje',fmtKm(v.km),true)}
@@ -609,8 +641,8 @@ function renderDetail(){
     ${v.descripcion?`<div class="detail-desc">${esc(v.descripcion)}</div>`:''}
     ${v.observaciones?`<div class="detail-extra"><span class="lbl">Observaciones</span>${esc(v.observaciones)}</div>`:''}
     <div class="detail-actions">
-      ${wa?`<a class="wa-btn" href="${wa}" target="_blank" rel="noopener">Consultar por WhatsApp</a>`:''}
-      ${wa?`<a class="wa-btn wa-btn-outline" href="${waFinanceLink(v)}" target="_blank" rel="noopener">Solicitar financiación</a>`:''}
+      ${wa?`<a class="wa-btn" href="${wa}" target="_blank" rel="noopener">${sold?'Consultar por unidades similares':'Consultar por WhatsApp'}</a>`:''}
+      ${sold?`<button type="button" class="wa-btn wa-btn-outline" id="availableUnits">Ver unidades disponibles</button>`:wa?`<a class="wa-btn wa-btn-outline" href="${waFinanceLink(v)}" target="_blank" rel="noopener">Solicitar financiación</a>`:''}
     </div>
   </div>`;
   html += `</div>`;
@@ -644,6 +676,7 @@ function bind(){
     el.addEventListener('click', ()=>go('category',{category:el.dataset.cat}));
     el.addEventListener('keydown', e=>{ if(e.key==='Enter') go('category',{category:el.dataset.cat}); });
   });
+  const available = document.getElementById('availableUnits'); if(available) available.addEventListener('click',()=>go('available'));
   const back = document.getElementById('backHome'); if(back) back.addEventListener('click',()=>go('home'));
   const backCat = document.getElementById('backCat'); if(backCat) backCat.addEventListener('click',()=>go('category',{category:state.category}));
   document.querySelectorAll('.veh-card').forEach(el=>el.addEventListener('click',()=>go('detail',{vehicleId:el.dataset.id,galleryIndex:0})));
